@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Fretboard Trainer</title>
+<style>
+  :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+  body { margin:0; padding:24px; background:#f6f7fb; color:#111; }
+  .wrap { max-width:760px; margin:0 auto; }
+  .card { background:#fff; border-radius:14px; padding:16px; box-shadow:0 6px 18px rgba(0,0,0,.06); }
+  h1 { margin:0 0 10px; font-size:18px; }
+
+  label { display:block; font-size:13px; opacity:.85; margin:10px 0 6px; }
+  select, input[type="range"], button {
+    width:100%; padding:10px 12px; border-radius:10px;
+    border:1px solid #d8dbe6; background:#fff; font-size:14px; box-sizing:border-box;
+  }
+  input[type="range"]{ padding:0; }
+  button { cursor:pointer; border:0; background:#111; color:#fff; font-weight:800; }
+  button.secondary { background:#e9ebf3; color:#111; border:1px solid #d8dbe6; }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+
+  .row { display:flex; gap:10px; flex-wrap:wrap; margin-top:10px; }
+  .row > * { flex:1; min-width:180px; }
+
+  .prompt { margin-top:12px; padding:12px; border:1px solid #eef0f7; border-radius:12px; background:#fbfcff; }
+  .big { font-size:34px; font-weight:900; line-height:1.1; margin:6px 0; }
+  .sub { opacity:.75; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+
+  .checkrow {
+    display:flex; gap:10px; align-items:center;
+    padding:10px 12px; border:1px solid #d8dbe6; border-radius:10px; background:#fff;
+  }
+  .checkrow input { width:auto; }
+
+  .stringsGrid {
+    display:grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap:10px;
+  }
+  @media (min-width: 640px) {
+    .stringsGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  .stringBox {
+    display:flex; align-items:center; gap:10px;
+    padding:10px 12px; border:1px solid #d8dbe6; border-radius:10px; background:#fff;
+    user-select:none;
+  }
+  .stringBox input { width:auto; }
+  .stringLabel { font-weight:700; }
+  .hint { font-size:12px; opacity:.7; margin-top:6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Fretboard Trainer</h1>
+  <div class="card">
+
+    <label>Strings to include</label>
+    <div class="stringsGrid" id="stringsGrid">
+      <label class="stringBox"><input type="checkbox" class="str" value="6" checked><span class="stringLabel">low E</span></label>
+      <label class="stringBox"><input type="checkbox" class="str" value="5" checked><span class="stringLabel">A</span></label>
+      <label class="stringBox"><input type="checkbox" class="str" value="4" checked><span class="stringLabel">D</span></label>
+      <label class="stringBox"><input type="checkbox" class="str" value="3"><span class="stringLabel">G</span></label>
+      <label class="stringBox"><input type="checkbox" class="str" value="2"><span class="stringLabel">B</span></label>
+      <label class="stringBox"><input type="checkbox" class="str" value="1"><span class="stringLabel">high E</span></label>
+    </div>
+    <div class="hint">Tip: check only 2–3 strings while learning, then add more.</div>
+
+    <label>Allow above 12th fret</label>
+    <div class="checkrow">
+      <input id="allowHigh" type="checkbox"/>
+      <div class="sub">Prompts may include <span class="mono">(12+)</span></div>
+    </div>
+
+    <label>Delay before sound (sec): <span id="delayLabel" class="mono">3.0</span></label>
+    <input id="delay" type="range" min="0" max="10" step="0.1" value="3.0"/>
+
+    <div class="row">
+      <button id="startBtn">Start</button>
+      <button id="replayBtn" class="secondary" disabled>Play sound again</button>
+    </div>
+
+    <div class="prompt">
+      <div class="sub">Prompt</div>
+      <div class="big" id="promptText">—</div>
+      <div class="sub" id="status">Click Start</div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+(() => {
+  const NOTE_SHARP = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+  const NOTE_FLAT  = ["C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B"];
+
+  // Standard tuning open-string MIDI: E2 A2 D3 G3 B3 E4
+  const openMidi = { 6:40, 5:45, 4:50, 3:55, 2:59, 1:64 };
+  const stringName = { 6:"low E", 5:"A", 4:"D", 3:"G", 2:"B", 1:"high E" };
+
+  const el = (id) => document.getElementById(id);
+
+  function displayNote(pc){
+    const s = NOTE_SHARP[pc], f = NOTE_FLAT[pc];
+    const nice = x => x.replace("#","♯").replace("b","♭");
+    return (s === f) ? nice(s) : `${nice(s)}/${nice(f)}`;
+  }
+
+  function midiToFreq(m){ return 440 * Math.pow(2, (m - 69) / 12); }
+
+  let audioCtx = null;
+  let timer = null;
+  let current = null; // {freq}
+
+  function ensureAudio(){
+    if(!audioCtx){
+      const AC = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AC();
+    }
+    if(audioCtx.state === "suspended") audioCtx.resume();
+  }
+
+  function playTone(freq){
+    ensureAudio();
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+
+    osc.type = "sine";
+    osc.frequency.value = freq;
+
+    // simple envelope to reduce clicks
+    const v = 0.2;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(v, now + 0.02);
+    gain.gain.setValueAtTime(v, now + 0.65);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.8);
+
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.8);
+  }
+
+  function clearTimer(){
+    if(timer){ clearTimeout(timer); timer = null; }
+  }
+
+  function getAllowedStrings(){
+    return Array.from(document.querySelectorAll(".str"))
+      .filter(cb => cb.checked)
+      .map(cb => parseInt(cb.value, 10));
+  }
+
+  function pickStringFromAllowed(){
+    const allowed = getAllowedStrings();
+    if(allowed.length === 0) return null;
+    return allowed[Math.floor(Math.random() * allowed.length)];
+  }
+
+  // Pick MIDI for pitch-class in a fret window:
+  // low: frets 0..12 (open..open+12)
+  // high: frets 13..24 (open+13..open+24)
+  function pickMidi(stringNum, pc, high){
+    const open = openMidi[stringNum];
+    const lo = high ? (open + 13) : open;
+    const hi = high ? (open + 24) : (open + 12);
+    for(let m = lo; m <= hi; m++){
+      if(((m % 12) + 12) % 12 === pc) return m;
+    }
+    // fallback (shouldn't happen)
+    return lo;
+  }
+
+  function setStatus(msg){ el("status").textContent = msg; }
+
+  function newPrompt(){
+    clearTimer();
+    ensureAudio();
+
+    const stringNum = pickStringFromAllowed();
+    if(stringNum === null){
+      el("promptText").textContent = "—";
+      setStatus("Select at least 1 string.");
+      el("replayBtn").disabled = true;
+      current = null;
+      return;
+    }
+
+    const pc = Math.floor(Math.random() * 12);
+    const high = el("allowHigh").checked && Math.random() < 0.40;
+
+    const midi = pickMidi(stringNum, pc, high);
+    const freq = midiToFreq(midi);
+    current = { freq };
+
+    const marker = high ? " (12+)" : "";
+    el("promptText").textContent = `${stringName[stringNum]} — ${displayNote(pc)}${marker}`;
+    el("replayBtn").disabled = false;
+
+    const d = parseFloat(el("delay").value);
+    setStatus(`Playing in ${d.toFixed(1)}s...`);
+
+    timer = setTimeout(() => {
+      playTone(freq);
+      setStatus("Played.");
+      timer = setTimeout(newPrompt, 5000); // 5s after tone → next prompt
+    }, Math.max(0, d) * 1000);
+  }
+
+  // Buttons
+  el("startBtn").addEventListener("click", newPrompt);
+
+  el("replayBtn").addEventListener("click", () => {
+    if(!current) return;
+    playTone(current.freq);
+    setStatus("Played again.");
+    clearTimer();
+    timer = setTimeout(newPrompt, 5000);
+  });
+
+  // Delay label
+  el("delay").addEventListener("input", (e) => {
+    el("delayLabel").textContent = parseFloat(e.target.value).toFixed(1);
+  });
+
+})();
+</script>
+</body>
+</html>
